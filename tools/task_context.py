@@ -239,10 +239,13 @@ class TaskContext:
                 return result_extracted
             try:
                 if not self.origin and not night_mode(): # tempory
-                    vocal = Utils.create_vocal(f"{result_extracted['jp']}")
-                    vocal2 = Utils.create_vocal(f"{result_extracted['en']}")
-                    self.duration_vocal = time.time() - self.start - self.duration_report - self.duration_cmd
-                    Utils.play_announcement(vocal)
+                    if Utils.ping_codie():
+                        Utils.code27_tts(f"{result_extracted['fr']}")
+                    else:
+                        vocal = Utils.create_vocal(f"{result_extracted['jp']}")
+                        vocal2 = Utils.create_vocal(f"{result_extracted['en']}")
+                        self.duration_vocal = time.time() - self.start - self.duration_report - self.duration_cmd
+                        Utils.play_announcement(vocal)
                     Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted["fr"]}', files=[vocal, vocal2])
             except Exception as e:
                 Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted}')
