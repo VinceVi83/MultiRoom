@@ -188,9 +188,14 @@ class RouterLLM:
         except Exception as e:
             logger.error(f"[!] Service {context.category} execute failed: {e}")
             return context._archive_and_rename()
-        context.report_action_status()
-        context.duration = round(time.time() - context.start, 3)
-        return context._archive_and_rename()
+
+        context.display_report()
+        if context.reporting:
+            context.report_action_status()
+            context.duration = round(time.time() - context.start, 3)
+            return context._archive_and_rename()
+        else:
+            return str(context.return_code)
 
     def callback_internal_request_api(self, context):
         if not context.data_request:
@@ -239,14 +244,19 @@ class RouterLLM:
                     logger.info(f"{'Total loadtime':<15} : {self.duration_load}")
                     logger.info(f"{'Total inference time':<15} : {self.duration_inference}")
 
-                json_output = json.dumps(response_context.to_dict())
-                socks = getattr(context.session, 'socks', [])
-                for s in socks:
-                    s.sendall(json_output.encode() + b"\n")
+                # json_output = json.dumps(response_context.to_dict())
+                # socks = getattr(context.session, 'socks', [])
+                # for s in socks:
+                #     s.sendall(json_output.encode() + b"\n")q
 
                 if context.reply_future is not None and not context.reply_future.done():
-                    context.reply_future.set_result(response_context.to_dict())
-
+                    if context.reporting:
+                        context.reply_future.set_result(response_context.to_dict())
+                    elif isinstance(response_context, str):
+                        context.reply_future.set_result(response_context)
+                    else:
+                        loger.info('?????')
+                        context.reply_future.set_result('?????')
                 self.command_queue.task_done()
 
             except queue.Empty:

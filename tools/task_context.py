@@ -24,6 +24,18 @@ def night_mode(now: datetime | None = None) -> bool:
         return NIGHT_START <= t < NIGHT_END
     return t >= NIGHT_START or t < NIGHT_END
 
+FILE = Path(f'{cfg.config_dir}/recorded_cases.json')
+
+def record(category, location, label, result, user_input, return_code):
+    if return_code != Utils.format_result(ReturnCode.SUCCESS):
+        return
+    key = f"@{category};-;{location};-;{label};-;{result}"
+    data = json.loads(FILE.read_text("utf-8")) if FILE.exists() else {}
+    inputs = data.setdefault(key, [])
+    if user_input not in inputs:
+        inputs.append(user_input)
+        FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), "utf-8")
+
 class ReturnCode(Enum):
     SUCCESS = 1
     ERR = 2
@@ -78,6 +90,7 @@ class TaskContext:
     data_request: dict = field(default_factory=dict)
     return_code: ReturnCode = cfg.RETURN_CODE.ERR
     call_counter: int = 0
+    reporting : bool = True
     reply_future: Future | None = field(default=None, repr=False, compare=False)
 
     def add_step(self, step_name, data, bypass=False):
@@ -87,9 +100,7 @@ class TaskContext:
         self.add_durations(data)
 
     def clone_safe(self):
-        self.return_code = Utils.format_result(self.return_code)
-        if isinstance(self.result, ReturnCode):
-            self.result = self.result.name
+        self.return_code = str(self.return_code)
         data = {
             f.name: getattr(self, f.name)
             for f in fields(self)
@@ -130,12 +141,14 @@ class TaskContext:
             f"{'-' * 40}\n"
             f"{'Location:':<15} {location}\n"
             f"{'Category:':<15} {category}\n"
-            f"{'Label:':<10} {label} Result: {result}\n"
+            f"{'Label:':<15} {label}\n"
+            f"{'Result:':<15} {result}\n"
             f"{'ReturnCode:':<15} {return_code}\n"
             f"{'Duration:':<15} {duration:.2f}s\n"
             f" TCmd: {self.duration_cmd:.2f}s TReport: {self.duration_report:.2f}s TVocal: {self.duration_vocal:.2f}s\n"
             f"{'='*40}"
         )
+        record(category, location, label, result, input_text, return_code)
         return metadata
 
     def format_report(self, new_audio_name="None"):
@@ -144,7 +157,7 @@ class TaskContext:
         return header + metadata
 
     def display_report(self, new_audio_name="None"):
-        print(self.format_report(new_audio_name))
+        logger.info(self.format_report(new_audio_name))
 
     def add_durations(self, json_data: dict):
         try:
@@ -206,6 +219,8 @@ class TaskContext:
             return self.clone_safe()
 
     def report_action_status(self):
+        if not self.reporting:
+            return "No report"
         report_input = (
             f"User Command: {self.user_input}\n"
             f"Result: {self.result}"

@@ -90,6 +90,7 @@ class CommandRequest(BaseModel):
     username: str
     command: str
     origin: str | None = None
+    reporting: bool = True
 
 class AnnouncementRequest(BaseModel):
     file_path: str
@@ -117,7 +118,7 @@ def post_command(req: CommandRequest):
             req.command = llm.transcribe(req.command)['content']
     except Exception as e:
         logger.error(f"Error processing command: {e} {req.command}")
-    context = TaskContext(user_input=req.command, session=session, origin=req.origin)
+    context = TaskContext(user_input=req.command, session=session, origin=req.origin, reporting=req.reporting)
     context.reply_future = Future()
     router.add_to_queue(context)
     try:

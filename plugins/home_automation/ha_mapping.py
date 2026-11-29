@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
 from rapidfuzz import fuzz
 from common.conf_manager import cfg
+import re
 import logging
 logger = logging.getLogger(__name__)
+
+PREFIX_RE = re.compile(r"^\s*(?:light|lumiere|lumière)\s*[_\-\s]\s*", re.IGNORECASE)
 
 class BaseEntity(ABC):
     """Base Entity for Home Automation devices
@@ -60,8 +63,14 @@ class DeviceCollection(ABC):
     def similarity(self, a, b):
         return fuzz.token_set_ratio(a.lower(), b.lower())
 
-    def _process_name_for_search(self, name):
-        return name.lower().replace("_", " ").replace("light", "").strip()
+    def _process_name_for_search(self, name: str) -> str:
+        if not name:
+            return ""
+        s = name.strip()
+        s = PREFIX_RE.sub("", s)
+        s = s.replace("_", " ")
+        s = re.sub(r"\s+", " ", s).strip()
+        return s.lower()
 
     def search(self, query_name, device_type):
         pool = self.lights if device_type == "LIGHT" else self.switches
@@ -70,12 +79,12 @@ class DeviceCollection(ABC):
         highest_score = 0
         threshold = 70
 
-        query_clean = query_name.lower().strip()
+        query_clean = self._process_name_for_search(query_name.lower().strip())
 
         for device in pool:
             name_processed = self._process_name_for_search(device.name)
-            score = fuzz.token_set_ratio(query_clean, name_processed)
-            
+            score = int(fuzz.ratio(query_clean, name_processed))
+            logger.debug(f"   {score:3d}%  '{query_clean}' vs '{name_processed}'")
             if score > highest_score and score >= threshold:
                 highest_score = score
                 best_match = device
@@ -83,7 +92,7 @@ class DeviceCollection(ABC):
         if best_match:
             logger.info(f"   [Match] '{query_name}' -> '{best_match.name}' ({highest_score}%)")
         else:
-            logger.error(f"   [Failed to match] '{query_name}' -> '{best_match.name}' ({highest_score}%)")
+            logger.warning(f"   [Failed to match] '{query_name}' (best score {highest_score}% < {threshold}%)")
         return best_match
 
 
@@ -147,4 +156,3 @@ class SwitchEntity(BaseEntity):
 
     def toggle(self):
         return self.service.call_action("switch", "toggle", self.id)
-
