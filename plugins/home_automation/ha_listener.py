@@ -227,8 +227,95 @@ class HAListener:
             return json.dumps(result)
         return str(result)
 
+    def _handle_keyword_command(self, content):
+        """Intercept local keyword commands.
+
+        Supported prefixes:
+            @sh <command>                 -> run a bash command via subprocess
+            @Utils.<method>(<args>)       -> invoke a static method on Utils
+
+        Returns (handled: bool, result: dict | None).
+        When handled is True, the multiroom path is bypassed.
+        """
+        if not isinstance(content, str) or not content.strip():
+            return False, None
+
+        stripped = content.strip()
+
+        if stripped.lower() == "@sh" or stripped.lower().startswith("@sh "):
+            cmd = stripped[3:].strip()
+            if not cmd:
+                return True, {"status": "error", "message": "@sh requires a command"}
+            logger.warning("@sh executing shell command: %s", cmd)
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                return True, {
+                    "status": "ok" if proc.returncode == 0 else "error",
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout.strip(),
+                    "stderr": proc.stderr.strip(),
+                }
+            except subprocess.TimeoutExpired:
+                logger.error("@sh timeout: %s", cmd)
+                return True, {"status": "error", "message": "shell command timed out"}
+            except Exception as e:
+                logger.error("@sh failure: %s", e, exc_info=True)
+                return True, {"status": "error", "message": str(e)}
+
+        if stripped.startswith("@Utils."):
+            expr = stripped[len("@Utils."):]
+            try:
+                tree = ast.parse(expr, mode="eval")
+                call = tree.body
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                    return True, {
+                        "status": "error",
+                        "message": f"invalid @Utils call syntax: {expr!r}",
+                    }
+                method_name = call.func.id
+                if method_name.startswith("_"):
+                    return True, {
+                        "status": "error",
+                        "message": f"private Utils method forbidden: {method_name}",
+                    }
+                method = getattr(Utils, method_name, None)
+                if method is None or not callable(method):
+                    return True, {
+                        "status": "error",
+                        "message": f"Utils.{method_name} not found or not callable",
+                    }
+                args = [ast.literal_eval(a) for a in call.args]
+                kwargs = {
+                    kw.arg: ast.literal_eval(kw.value)
+                    for kw in call.keywords if kw.arg
+                }
+                logger.warning(
+                    "@Utils calling %s args=%r kwargs=%r", method_name, args, kwargs
+                )
+                result = method(*args, **kwargs)
+                return True, {"status": "ok", "result": result}
+            except (ValueError, SyntaxError, TypeError) as e:
+                logger.error("@Utils parse/invoke error: %s", e, exc_info=True)
+                return True, {"status": "error", "message": str(e)}
+            except Exception as e:
+                logger.error("@Utils execution error: %s", e, exc_info=True)
+                return True, {"status": "error", "message": str(e)}
+
+        return False, None
+
     def send_cmd(self, content, entity_id=None, action=None):
         try:
+            handled, result = self._handle_keyword_command(content)
+            if handled:
+                logger.info(f"Keyword command result: {result}")
+                return result
+
             result = Utils.send_command_multiroom(content.strip())
             logger.info(f"send_cmd result: {result}")
 
