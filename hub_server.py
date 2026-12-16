@@ -1,3 +1,36 @@
+"""MultiRoom Hub Server — central HTTP gateway of A.L.I.S.U.
+
+FastAPI app served by uvicorn on 0.0.0.0:cfg.sys.HUB_PORT. It receives user
+commands, routes them to RouterLLM (plugin/service dispatcher) and drives local
+PulseAudio sinks through pactl: volume control, voice announcements (TTS -> WAV
+-> mpv) and per-user sessions (UserSession).
+
+Endpoints:
+    POST   /command              Queue a command for LLM routing. Rejects unknown users
+                                 (403), transcribes commands containing "http" (STT) first,
+                                 blocks until the reply arrives (180 s, else 504).
+    DELETE /session/{username}   Remove a session and stop all its services (404 if none).
+    POST   /play_announcement    Synthesize `text` into a WAV file (lang: jp, en or fren)
+                                 and announce it, then return the generated file path.
+    POST   /announcement         Play an audio file on `location` (default sink otherwise):
+                                 toggles active "Music VLC" sessions, unmutes and boosts the
+                                 sink, plays with mpv, restores volume and VLC in `finally`.
+    GET    /getVolume            Read the volume of the default sink; with `location`,
+                                 delegates to the remote device API (501 for now).
+    POST   /setVolume            Set the sink volume (0-100); with `location`, sets the
+                                 remote device volume (501 for now). Records history.
+    GET    /getAllVolumes        Merge live volumes of every PulseAudio sink, cached
+                                 per-device [current, previous] values and remote volumes.
+
+Internals: pactl wrappers (_pulse_env, _run_pactl_command, _list_sinks,
+_read_sink_volume, _resolve_sink_name), lazy sink detection (_detect_audio_sink,
+_get_audio_sink), volume history (_record_device_volume, _device_volumes), TTS
+(_create_vocal, _create_vocal_jp, _transcribe_with_llm) and the remote-volume
+stubs (_fetch_remote_device_volumes, _get_remote_volume, _set_remote_volume).
+
+Notes: CLI flags -d/--debug, -v/--verbose, -r/--report and --no-bypass configure
+`cfg`. Remote volume calls are placeholders pending the companion HTTP service.
+"""
 import os
 import re
 import subprocess
@@ -22,7 +55,16 @@ cfg.verbose = 1 if "-v" in sys.argv or "--verbose" in sys.argv else 0
 cfg.report = 1 if "-r" in sys.argv or "--report" in sys.argv else 0
 cfg.no_bypass = 0 if "--no-bypass" in sys.argv else 1
 
-app = FastAPI()
+app = FastAPI(
+    title="A.L.I.S.U Hub Server",
+    description=(
+        "Central HTTP gateway of the A.L.I.S.U. multiroom orchestrator. Routes "
+        "natural-language commands to the LLM dispatcher, manages per-user "
+        "sessions, and drives local PulseAudio sinks through pactl (volume "
+        "control and TTS voice announcements)."
+    ),
+    version="1.0.0"
+)
 
 router = RouterLLM()
 
@@ -31,6 +73,9 @@ sessions_lock = threading.Lock()
 
 _audio_sink = None
 _audio_sink_lock = threading.Lock()
+
+_device_volumes: dict[str, list[int | None]] = {}
+_device_volumes_lock = threading.Lock()
 
 
 def _pulse_env() -> dict:
@@ -86,6 +131,106 @@ def _get_audio_sink():
         return _audio_sink
 
 
+def _list_sinks() -> list[tuple[str, str]]:
+    result = _run_pactl_command(["list", "short", "sinks"])
+    sinks = []
+    for line in result.stdout.strip().split('\n'):
+        if not line:
+            continue
+        parts = line.split('\t')
+        if len(parts) >= 2:
+            sinks.append((parts[0], parts[1]))
+    return sinks
+
+
+def _read_sink_volume(sink: str) -> int | None:
+    try:
+        result = _run_pactl_command(["get-sink-volume", sink])
+    except subprocess.CalledProcessError as e:
+        logger.error(f"get-sink-volume failed for {sink}: {e.stderr}")
+        return None
+    m = re.search(r'(\d+)%', result.stdout)
+    return int(m.group(1)) if m else None
+
+
+def _resolve_sink_name(sink: str) -> str:
+    if sink == "@DEFAULT_SINK@":
+        try:
+            name = _run_pactl_command(["get-default-sink"]).stdout.strip()
+            if name:
+                return name
+        except subprocess.CalledProcessError:
+            pass
+        return sink
+    try:
+        for index, name in _list_sinks():
+            if index == sink or name == sink:
+                return name
+    except subprocess.CalledProcessError:
+        pass
+    return sink
+
+
+def _record_device_volume(sink: str, volume: int):
+    with _device_volumes_lock:
+        entry = _device_volumes.get(sink)
+        if entry is None:
+            _device_volumes[sink] = [volume, None]
+        else:
+            entry[1] = entry[0]
+            entry[0] = volume
+
+
+# PLACEHOLDER — Fetch remote device volumes (off-PC) through the HTTP endpoint
+# managed by the other project. Expected remote contract:
+# {device_name: [current_value, last_value]}.
+# TODO: implement the real call, for example:
+#     r = requests.get(
+#         f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/getAllVolumes",
+#         timeout=5,
+#     )
+#     r.raise_for_status()
+#     return r.json()["volumes"]
+def _fetch_remote_device_volumes() -> dict[str, list[int | None]]:
+    return {}
+
+
+# PLACEHOLDER — Read the volume of a remote device through the HTTP endpoint
+# managed by the other project (to be implemented later). pactl
+# (`get-sink-volume`) only works on the local PC sink: empty location ->
+# default sink, otherwise -> remote device.
+# TODO: implement the real call, for example:
+#     r = requests.get(
+#         f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/getVolume",
+#         params={"location": location},
+#         timeout=5,
+#     )
+#     r.raise_for_status()
+#     return r.json()["volume"]
+def _get_remote_volume(location: str) -> int:
+    raise HTTPException(
+        status_code=501,
+        detail=f"Remote volume read not implemented yet (location: {location})",
+    )
+
+
+# PLACEHOLDER — Set the volume of a remote device through the HTTP endpoint
+# managed by the other project (to be implemented later).
+# TODO: implement the real call, for example:
+#     r = requests.post(
+#         f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/setVolume",
+#         json={"volume": volume, "location": location},
+#         timeout=5,
+#     )
+#     r.raise_for_status()
+#     return r.json()["volume"]
+def _set_remote_volume(location: str, volume: int) -> int:
+    raise HTTPException(
+        status_code=501,
+        detail=f"Remote volume set not implemented yet (location: {location})",
+    )
+
+
 class CommandRequest(BaseModel):
     username: str
     command: str
@@ -101,6 +246,35 @@ class AnnouncementTTSRequest(BaseModel):
     lang: str = "jp"
     location: str = None
 
+class VolumeRequest(BaseModel):
+    volume: int
+    location: str | None = None
+
+class SessionDeleteResponse(BaseModel):
+    status: str
+
+class AnnouncementResponse(BaseModel):
+    status: str
+    file_path: str
+    location: str
+
+class AnnouncementTTSResponse(BaseModel):
+    status: str
+    text: str
+    lang: str
+    file_path: str
+    location: str | None = None
+    announcement_result: AnnouncementResponse
+
+class VolumeResponse(BaseModel):
+    status: str
+    location: str
+    volume: int
+
+class AllVolumesResponse(BaseModel):
+    status: str
+    volumes: dict[str, list[int | None]]
+
 def get_or_create_session(username: str) -> UserSession:
     with sessions_lock:
         if username not in sessions:
@@ -108,7 +282,7 @@ def get_or_create_session(username: str) -> UserSession:
         return sessions[username]
 
 
-@app.post("/command")
+@app.post("/command", tags=["Command"])
 def post_command(req: CommandRequest):
     if req.username not in cfg.sys.security.USERS:
         raise HTTPException(status_code=403, detail="Unknown user")
@@ -127,7 +301,7 @@ def post_command(req: CommandRequest):
         raise HTTPException(status_code=504, detail=f"Timeout or error: {e}")
     return result
 
-@app.delete("/session/{username}")
+@app.delete("/session/{username}", tags=["Session"], response_model=SessionDeleteResponse)
 def delete_session(username: str):
     with sessions_lock:
         session = sessions.pop(username, None)
@@ -228,7 +402,7 @@ def _transcribe_with_llm(text: str, system_prompt: str) -> str:
 #         logger.error(f"Error creating FR vocal: {e}")
 #         return None
 
-@app.post("/play_announcement")
+@app.post("/play_announcement", tags=["Audio"], response_model=AnnouncementTTSResponse)
 def play_announcement_with_tts(request: AnnouncementTTSRequest):
     text = request.text
     lang = request.lang
@@ -257,7 +431,7 @@ def play_announcement_with_tts(request: AnnouncementTTSRequest):
         logger.exception(f"Error in play_announcement_with_tts: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/announcement")
+@app.post("/announcement", tags=["Audio"], response_model=AnnouncementResponse)
 def play_announcement(req: AnnouncementRequest):
     active_sessions = []
     with sessions_lock:
@@ -299,7 +473,7 @@ def play_announcement(req: AnnouncementRequest):
         verify = _run_pactl_command(["get-sink-volume", target_sink])
         logger.info(f"Volume after set-sink-volume 100%: {verify.stdout.strip()}")
         if "100%" not in verify.stdout:
-            logger.warning(f"Le volume ne semble pas être passé à 100% sur {target_sink}")
+            logger.warning(f"Volume does not seem to be set to 100% on {target_sink}")
 
         if not os.path.isfile(req.file_path):
             logger.error(f"File not found: {req.file_path}")
@@ -349,6 +523,89 @@ def play_announcement(req: AnnouncementRequest):
             except Exception as e:
                 logger.error(f"Error resuming VLC for {user_session.username}: {e}")
     return {"status": "played", "file_path": req.file_path, "location": target_sink}
+
+
+@app.get("/getVolume", tags=["Volume"], response_model=VolumeResponse)
+def get_volume(location: str | None = None):
+    if location is not None:
+        volume = _get_remote_volume(location)
+        logger.info(f"Remote volume: {volume}% (location: {location})")
+        return {"status": "success", "location": location, "volume": volume}
+    target_sink = _get_audio_sink()
+    if target_sink is None:
+        logger.error("No audio sink detected")
+        raise HTTPException(status_code=503, detail="No audio sink detected")
+    try:
+        result = _run_pactl_command(["get-sink-volume", target_sink])
+    except subprocess.CalledProcessError as e:
+        logger.error(f"get-sink-volume failed: {e.stderr}")
+        raise HTTPException(status_code=500, detail=f"Could not read volume: {e.stderr}")
+    m = re.search(r'(\d+)%', result.stdout)
+    if not m:
+        raise HTTPException(status_code=500, detail="Could not parse current volume")
+    volume = int(m.group(1))
+    logger.info(f"Current volume: {volume}% (sink: {target_sink})")
+    return {"status": "success", "location": target_sink, "volume": volume}
+
+
+@app.post("/setVolume", tags=["Volume"], response_model=VolumeResponse)
+def set_volume(req: VolumeRequest):
+    if not (0 <= req.volume <= 100):
+        raise HTTPException(status_code=400, detail="Volume must be between 0 and 100")
+    if req.location is not None:
+        new_volume = _set_remote_volume(req.location, req.volume)
+        logger.info(f"Remote volume set to {new_volume}% (location: {req.location})")
+        _record_device_volume(req.location, new_volume)
+        return {"status": "success", "location": req.location, "volume": new_volume}
+    target_sink = _get_audio_sink()
+    if target_sink is None:
+        logger.error("No audio sink detected")
+        raise HTTPException(status_code=503, detail="No audio sink detected")
+    try:
+        _run_pactl_command(["set-sink-volume", target_sink, f"{req.volume}%"])
+        verify = _run_pactl_command(["get-sink-volume", target_sink])
+    except subprocess.CalledProcessError as e:
+        logger.error(f"set-sink-volume failed: {e.stderr}")
+        raise HTTPException(status_code=500, detail=f"Could not set volume: {e.stderr}")
+    m = re.search(r'(\d+)%', verify.stdout)
+    new_volume = int(m.group(1)) if m else req.volume
+    logger.info(f"Volume set to {new_volume}% (sink: {target_sink})")
+    _record_device_volume(_resolve_sink_name(target_sink), new_volume)
+    return {"status": "success", "location": target_sink, "volume": new_volume}
+
+
+@app.get("/getAllVolumes", tags=["Volume"], response_model=AllVolumesResponse)
+def get_all_volumes():
+    try:
+        sinks = _list_sinks()
+    except subprocess.CalledProcessError as e:
+        logger.error(f"list short sinks failed: {e.stderr}")
+        raise HTTPException(status_code=500, detail=f"Could not list sinks: {e.stderr}")
+
+    live_volumes = {name: _read_sink_volume(name) for _, name in sinks}
+
+    try:
+        remote_volumes = _fetch_remote_device_volumes()
+    except Exception as e:
+        logger.error(f"Failed to fetch remote device volumes: {e}")
+        remote_volumes = {}
+
+    volumes: dict[str, list[int | None]] = {}
+    with _device_volumes_lock:
+        for name, current in live_volumes.items():
+            entry = _device_volumes.get(name)
+            if entry is None:
+                _device_volumes[name] = [current, None]
+                entry = _device_volumes[name]
+            elif current is not None:
+                entry[0] = current
+            volumes[name] = list(entry)
+        for name, entry in remote_volumes.items():
+            _device_volumes[name] = list(entry)
+            volumes[name] = list(entry)
+    logger.info(f"All device volumes: {volumes}")
+    return {"status": "success", "volumes": volumes}
+
 
 if __name__ == "__main__":
     import uvicorn

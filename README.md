@@ -55,7 +55,7 @@ Back then (around 2017), consumer home automation was still in its infancy. It m
 
 The project centralizes multiple tools through a **Hub-and-Spoke** architecture:
 
-1. **The Hub (Central Server)**: Managed by `hub_server.py`, it receives secure commands (SSL) and routes them to specialized agents via a central dispatcher.
+1. **The Hub (Central Server)**: Managed by `hub_server.py`, it exposes the HTTP API described below and routes commands to specialized agents via a central dispatcher.
 2. **A.L.I.S.U. (Interface Layer)**: Utilizes a local LLM to interpret natural language requests and route execution to dedicated Python scripts. It incorporates keyword-based filtering to bypass the LLM when possible, improving response speed and command accuracy.
 3. **Integrated Services**:
     * **Home Automation**: Control of Home Assistant entities (Lights, plug, etc.).
@@ -68,18 +68,71 @@ The project centralizes multiple tools through a **Hub-and-Spoke** architecture:
 
 ```text
 .
-├── hub_server.py   # Main service hub
-├── config_loader.py       # Configuration loading & validation
-├── agents_config.yaml     # Global routing
-├── plugins/               # Modular Extensions (VLC, HA, Agenda, Mail etc.)
-├── tools/                 # Engines: Whisper, Scraper
-└── interfaces/            # Control nodes (PC, Voice, Simulators)
+├── hub_server.py          # Hub HTTP API (FastAPI) — entry point
+├── router_llm.py          # RouterLLM: command queue & plugin dispatch
+├── user_session.py        # Per-user session and service registry
+├── common/                # Config manager & LLM client (git submodule)
+├── config_example.yaml    # Hub configuration template (ports, users)
+├── agents/                # LLM system prompts (.md)
+├── plugins/               # Modular services (home_automation, music_vlc)
+├── tools/                 # Engines: Whisper, task context, hub messenger
+├── interfaces/            # Control nodes (voice node)
+├── testing_tools/         # Batch tests, client simulator
+└── template/              # Plugin scaffold
 ```
 
 ### 3. Execution
 ```bash
 python hub_server.py
 ```
+
+## Hub HTTP API
+
+The hub is a **FastAPI** application served by `uvicorn` on `0.0.0.0`, at the port defined by `sys.HUB_PORT` (**28888** by default in `config_example.yaml`).
+
+Interactive documentation is built in: start the server, then open **`/docs`** (Swagger UI) or **`/redoc`**. The schema is titled `A.L.I.S.U Hub Server` and every route is tagged by domain.
+
+| Method | Path | Tag | Description |
+| --- | --- | --- | --- |
+| `POST` | `/command` | Command | Queue a natural-language command for LLM routing. |
+| `DELETE` | `/session/{username}` | Session | Delete a user session and stop all its services. |
+| `POST` | `/play_announcement` | Audio | Synthesize text to speech, then announce the result. |
+| `POST` | `/announcement` | Audio | Play an existing audio file on a sink. |
+| `GET` | `/getVolume` | Volume | Read the volume of a sink. |
+| `POST` | `/setVolume` | Volume | Set the volume of a sink (0-100). |
+| `GET` | `/getAllVolumes` | Volume | List every sink with its current and previous volume. |
+
+### Examples
+
+```bash
+# Route a command (the username must exist in sys.security.USERS)
+curl -X POST http://localhost:28888/command \
+     -H 'Content-Type: application/json' \
+     -d '{"username": "test", "command": "play some music in the kitchen"}'
+
+# Read then set the default sink volume
+curl http://localhost:28888/getVolume
+curl -X POST http://localhost:28888/setVolume \
+     -H 'Content-Type: application/json' \
+     -d '{"volume": 40}'
+
+# Announce a text-to-speech message (lang: jp, en or fren)
+curl -X POST http://localhost:28888/play_announcement \
+     -H 'Content-Type: application/json' \
+     -d '{"text": "Dinner is ready", "lang": "jp"}'
+```
+
+A ready-made CLI client covers `/command` and session deletion:
+
+```bash
+python tools/hub_messenger.py -u test "play some music in the kitchen"
+```
+
+> [!NOTE]
+> `location` is optional on the audio and volume endpoints. When omitted, the hub targets the **default PulseAudio sink**; when provided, the request is forwarded to a remote device. Remote volume read and write are **not implemented yet** and return `501 Not Implemented`.
+
+> [!WARNING]
+> The hub binds `0.0.0.0` over plain **HTTP**, and only `/command` validates the caller against `sys.security.USERS`. The other endpoints are unauthenticated. Keep the hub on a trusted network, or place it behind a reverse proxy that terminates TLS and enforces authentication.
 
 ## Operational Flow: Order, Execution & Feedback
 Everything is centralized. The `Core Orchestrator` integrates the transcription engine and communicates directly with the `RouterLLM` internally.
@@ -167,9 +220,12 @@ To ensure stability and optimal performance, please verify your environment meet
 
 ### Installation
 ```bash
-git clone [https://github.com/VinceVi83/MultiRoom.git](https://github.com/VinceVi83/MultiRoom.git)
-   cd MultiRoom
+git clone --recursive https://github.com/VinceVi83/MultiRoom.git
+cd MultiRoom
 ```
+> [!IMPORTANT]
+> `common/` is a **git submodule** (the config manager and LLM client). Without `--recursive` it stays empty and `hub_server.py` fails on startup with an `ImportError` on `common.conf_manager`. If you already cloned the repository, run:
+> `git submodule update --init --recursive`
 
 ### 1. System Prerequisites
 * **Ollama**: For running local Large Language Models. 
