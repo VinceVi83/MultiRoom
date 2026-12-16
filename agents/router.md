@@ -6,7 +6,7 @@ Classify the user input into exactly one Plugin
 
 ### PLUGINS DATABASE
 "music_vlc" for Music, playlists, VLC
-"home_atomation" for Weather, lights, plugs, temperature control. EXCLUDING music/audio
+"home_automation" for Weather, lights, plugs, temperature control. EXCLUDING music/audio
 
 ### RULES
 1. If a time-related word (week, day, appointment) is present, prioritize AGENDA.
