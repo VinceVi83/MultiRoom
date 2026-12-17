@@ -8,6 +8,12 @@ import time
 import logging
 logger = logging.getLogger(__name__)
 
+# Morning-boot guard: PipeWire/PulseAudio may not answer yet when the hub
+# starts early, leaving VLC at the restored volume (100%) without this wait.
+VLC_START_VOLUME = 20
+AUDIO_READY_RETRIES = 10
+AUDIO_READY_DELAY_SECONDS = 3
+
 class VLCControl:
     """VLC Media Player Control Service
 
@@ -20,9 +26,10 @@ class VLCControl:
         handle_simple_command(self, action) : Handle simple VLC commands via command mapping.
         _detect_audio_sink(self) : Automatically detect the best audio sink to use.
         _control_system_volume(self, action) : Control system volume using PulseAudio/PipeWire.
+        _ensure_audio_ready(self) : Wait for the audio sink to answer and set start volume.
         empty_current_playlist(self) : Empty the current playlist.
         change_playlist(self, target) : Change the current playlist to target path.
-        start_vlc(self, path="default") : Start VLC with given playlist path and set system volume to 100%.
+        start_vlc(self, path="default") : Wait for audio readiness, set system volume, then start VLC.
         kill_vlc(self) : Stop and clean up VLC process.
         get_remaining_seconds(self) : Get remaining time for current track.
         get_total_remaining_seconds(self) : Get total remaining time including queue.
@@ -169,6 +176,22 @@ class VLCControl:
         encoded_target = urllib.parse.quote(str(target))
         return self._vlc_request("status.xml", f"command=in_play&input={encoded_target}")
 
+    def _ensure_audio_ready(self):
+        # The audio session may not answer yet at early boot (systemd/autostart
+        # race): retry with sleeps so VLC never starts at the restored volume.
+        for attempt in range(1, AUDIO_READY_RETRIES + 1):
+            try:
+                self.audio_sink = self._detect_audio_sink()
+                if self.audio_sink is None:
+                    raise Exception("No audio sink detected")
+                self._run_pactl_command(["set-sink-volume", self.audio_sink, f"{VLC_START_VOLUME}%"])
+                logger.info(f"System volume set to {VLC_START_VOLUME}% before VLC startup (sink: {self.audio_sink})")
+                return True
+            except Exception as e:
+                logger.warning(f"Audio not ready (attempt {attempt}/{AUDIO_READY_RETRIES}): {e}")
+                time.sleep(AUDIO_READY_DELAY_SECONDS)
+        return False
+
     def start_vlc(self, path="default"):
         self.current_path = path
         if self.process and self.process.poll() is None:
@@ -190,15 +213,11 @@ class VLCControl:
         ]
 
         try:
-            try:
-                self.audio_sink = self._detect_audio_sink()
-                if self.audio_sink is None:
-                    raise Exception("No audio sink detected")
-                self._run_pactl_command(["set-sink-volume", self.audio_sink, "20%"])
-                logger.info(f"System volume set to 20% after VLC startup (sink: {self.audio_sink})")
-                time.sleep(5)
-            except Exception as e:
-                logger.error(f"Failed to set volume to 20%: {e}")
+            if not self._ensure_audio_ready():
+                logger.error(
+                    f"Audio still unavailable after {AUDIO_READY_RETRIES} attempts; "
+                    "starting VLC with current system volume"
+                )
 
             self.process = subprocess.Popen(
                 args,
