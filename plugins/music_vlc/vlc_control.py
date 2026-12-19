@@ -8,8 +8,7 @@ import time
 import logging
 logger = logging.getLogger(__name__)
 
-# Morning-boot guard: PipeWire/PulseAudio may not answer yet when the hub
-# starts early, leaving VLC at the restored volume (100%) without this wait.
+# Morning-boot guard: PipeWire/PulseAudio may not answer yet, leaving VLC at the restored 100% volume.
 VLC_START_VOLUME = 20
 AUDIO_READY_RETRIES = 10
 AUDIO_READY_DELAY_SECONDS = 3
@@ -177,8 +176,6 @@ class VLCControl:
         return self._vlc_request("status.xml", f"command=in_play&input={encoded_target}")
 
     def _ensure_audio_ready(self):
-        # The audio session may not answer yet at early boot (systemd/autostart
-        # race): retry with sleeps so VLC never starts at the restored volume.
         for attempt in range(1, AUDIO_READY_RETRIES + 1):
             try:
                 self.audio_sink = self._detect_audio_sink()
