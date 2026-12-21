@@ -235,7 +235,7 @@ class TaskContext:
             self.add_step('report', report_text)
             result_extracted = json.loads(report_text['content'])
             if self.origin: # tempory
-                Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted}')
+                Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted}', channel="notify-tmp")
                 return result_extracted
             try:
                 if not self.origin and not night_mode(): # tempory
@@ -246,9 +246,9 @@ class TaskContext:
                         vocal2 = Utils.create_vocal(f"{result_extracted['en']}")
                         self.duration_vocal = time.time() - self.start - self.duration_report - self.duration_cmd
                         Utils.play_announcement(vocal)
-                    Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted["fr"]}', files=[vocal, vocal2])
+                    Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted["fr"]}', files=[vocal, vocal2], channel="notify-tmp")
             except Exception as e:
-                Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted}')
+                Utils.send_discord_notification(f'A.L.I.S.U : {result_extracted}', channel="notify-tmp")
             return result_extracted
 
         except Exception as e:

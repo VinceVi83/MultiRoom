@@ -77,7 +77,7 @@ class RouterLLM:
 
     def execute_native(self, context):
         parts = context.user_input.lstrip('@').split(';-;', 3)
-        Utils.send_discord_notification(f'A.L.I.S.U will execute : {context.user_input}')
+        Utils.send_discord_notification(f'A.L.I.S.U will execute : {context.user_input}', channel="notify-tmp")
         if len(parts) < 4:
             logger.info(f"[!] Native Format Error: {context.user_input}")
             context.return_code = cfg.RETURN_CODE.ERR_INVALID_ARGUMENT
@@ -219,7 +219,7 @@ class RouterLLM:
 
     def inference_loop(self):
         llm.call(cfg.agents.router, '', model=cfg.common.llm_gateway.model.small)
-        Utils.send_discord_notification('A.L.I.S.U is ready for commands')
+        Utils.send_discord_notification('A.L.I.S.U is ready for commands', channel="notify-tmp")
         last_activity = time.time()
         keep_alive_threshold = 240
 

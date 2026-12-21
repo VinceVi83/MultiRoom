@@ -387,7 +387,7 @@ class VLCMonitor:
         )
 
         logger.info(log_message)
-        Utils.send_discord_notification(log_message, channel=f"multiroom-{self.manager.user_session.username}")
+        Utils.send_discord_notification(log_message, channel="notify-tmp")# f"multiroom-{self.manager.user_session.username}")
 
     def print_playlist_summary(self):
         total_str = time.strftime('%H:%M:%S', time.gmtime(self.total_duration))
@@ -416,4 +416,4 @@ class VLCMonitor:
         )
 
         logger.info(log_message)
-        Utils.send_discord_notification(log_message, channel=f"multiroom-{self.manager.user_session.username}")
+        Utils.send_discord_notification(log_message, channel="notify-tmp")# f"multiroom-{self.manager.user_session.username}")

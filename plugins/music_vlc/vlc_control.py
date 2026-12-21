@@ -8,8 +8,7 @@ import time
 import logging
 logger = logging.getLogger(__name__)
 
-# Morning-boot guard: PipeWire/PulseAudio may not answer yet, leaving VLC at the restored 100% volume.
-VLC_START_VOLUME = 20
+VLC_START_VOLUME = 15
 AUDIO_READY_RETRIES = 10
 AUDIO_READY_DELAY_SECONDS = 3
 
